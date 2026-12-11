@@ -1,0 +1,7 @@
+﻿"B","T","C","activation","method","path","reason","median_us","p95_us","cold_wall_ms","round"
+"8","512","128","tanh","auto","store","calibration selected a constant store rule for tanh","464.89599347114563","690.2080178260803","2697.023000000627","1"
+"8","512","128","tanh","store","store","forced store policy","501.75999104976654","804.8639893531799","2546.6558000043733","1"
+"8","512","128","tanh","recompute","recompute","forced recompute policy","488.95999789237976","685.0559711456299","2480.5618000100367","1"
+"8","512","128","tanh","recompute","recompute","forced recompute policy","344.57600116729736","515.0719881057739","2731.5354000020307","2"
+"8","512","128","tanh","store","store","forced store policy","388.60800862312317","538.5280251502991","2673.3881999971345","2"
+"8","512","128","tanh","auto","store","calibration selected a constant store rule for tanh","448.975995182991","664.5439863204956","2649.8878999991575","2"

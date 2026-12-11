@@ -1,0 +1,12 @@
+{
+  "relu": {
+    "small": "recompute",
+    "threshold_elements": null,
+    "large": null
+  },
+  "tanh": {
+    "small": "store",
+    "threshold_elements": null,
+    "large": null
+  }
+}
