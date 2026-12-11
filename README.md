@@ -84,7 +84,7 @@ Eager had the lowest median in all four cases. Inductor beat the custom backend'
 
 ### Fusion across equivalent rewrites
 
-Jane Street describes how small source edits can change when fusion triggers. This experiment holds the ReLU workload and inputs fixed and changes only how it expresses the time mean. [Jane Street on ML compilers](https://blog.janestreet.com/ml-compilers-at-js/)
+Equivalent expressions can produce different compiler graphs and trigger different optimizations. This experiment uses the same ReLU workload and inputs with two spellings of the time mean.
 
 | Time mean | Original path | Original median / p95 (µs) | Updated path | Updated median / p95 (µs) |
 | --- | --- | ---: | --- | ---: |
