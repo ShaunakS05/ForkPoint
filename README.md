@@ -82,6 +82,25 @@ The included run used an RTX 3060 Laptop GPU on native Windows with driver `617.
 
 Eager had the lowest median in all four cases. Inductor beat the custom backend's auto path in three, including both activations at `[1, 127, 33]`. Auto and the corresponding forced plan ran in separate processes. The `1.30` and `0.86` ratios both occurred where auto chose the faster forced plan in the sweep, showing how much the observed latency can vary even with the same plan. [Held-out medians and ratios](evaluation/heldout.csv) · [Per-method medians, p95, and cold times](evaluation/timings.csv)
 
+### Fusion across equivalent rewrites
+
+Jane Street describes how small source edits can change when fusion triggers. This experiment holds the ReLU workload and inputs fixed and changes only how it expresses the time mean. [Jane Street on ML compilers](https://blog.janestreet.com/ml-compilers-at-js/)
+
+| Time mean | Original path | Original median / p95 (µs) | Updated path | Updated median / p95 (µs) |
+| --- | --- | ---: | --- | ---: |
+| `z.mean(dim=1)` | Recompute | 378.32 / 629.76 | Recompute | 374.78 / 618.50 |
+| `z.mean(dim=1, keepdim=True).squeeze(1)` | PyTorch fallback | 326.66 / 704.51 | Recompute | 374.35 / 619.52 |
+
+Dynamo emitted a separate `squeeze` node for the second form, which the original matcher rejected. The updated matcher recognizes a mean that retains the time axis followed by a squeeze of that same axis. Both forms now use the same two Triton kernels. The rewritten form's original fallback had the lowest median in this run. With both forms fused, their medians were 0.43 µs apart. [Original FX graphs and timings](evaluation/rewrite-before.json) · [Updated FX graphs and timings](evaluation/rewrite-after.json)
+
+The test used one `[8, 512, 128]` FP32 input set on the RTX 3060 Laptop GPU. Both eager expressions matched exactly, and both compiled outputs matched the eager reference within FP32 tolerances. Each matcher version ran in its own process with the frozen auto policy. After 50 warmups per spelling, five rounds collected 200 CUDA event samples per spelling, alternating which spelling ran first in each pair.
+
+```console
+python rewrite_bench.py --output evaluation/rewrite-after.json
+```
+
+To rerun the original matcher, check out commit `2001e3e` in a separate worktree and copy `rewrite_bench.py` and `workload.py` into it. Run the same command there with `--output evaluation/rewrite-before.json`.
+
 ### Trace a held-out miss
 
 For tanh at `[8, 512, 128]`, auto ran store in the sweep and both fresh-process rechecks. The two recheck ratios were `0.95` and `1.30`. The apparent slowdown varied between runs. [Recheck timings](evaluation/recheck.csv)

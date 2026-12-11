@@ -8,6 +8,11 @@ def sensor_features(x, gain, bias):
     return z.mean(dim=1), z.amax(dim=2)
 
 
+def sensor_features_keepdim(x, gain, bias):
+    z = torch.relu(x * gain + bias)
+    return z.mean(dim=1, keepdim=True).squeeze(1), z.amax(dim=2)
+
+
 def sensor_features_tanh(x, gain, bias):
     z = torch.tanh(x * gain + bias)
     return z.mean(dim=1), z.amax(dim=2)

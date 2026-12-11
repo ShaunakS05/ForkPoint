@@ -1,0 +1,82 @@
+{
+  "environment": {
+    "gpu": "NVIDIA GeForce RTX 3060 Laptop GPU",
+    "compute_capability": "8.6",
+    "driver": "617.42",
+    "pytorch": "2.8.0+cu126",
+    "cuda": "12.6",
+    "triton": "3.4.0",
+    "python": "3.11.7",
+    "platform": "Windows-10-10.0.26300-SP0"
+  },
+  "shape": [
+    8,
+    512,
+    128
+  ],
+  "seed": 2026,
+  "policy": "auto, using evaluation/policy.json",
+  "warmup": 50,
+  "repeats": 200,
+  "rounds": 5,
+  "variants": {
+    "direct": {
+      "path": "recompute",
+      "reason": "calibration selected a constant recompute rule for relu",
+      "graph": "graph():\n    %l_x_ : torch.Tensor [num_users=1] = placeholder[target=L_x_]\n    %l_gain_ : torch.Tensor [num_users=1] = placeholder[target=L_gain_]\n    %l_bias_ : torch.Tensor [num_users=1] = placeholder[target=L_bias_]\n    %mul : [num_users=1] = call_function[target=operator.mul](args = (%l_x_, %l_gain_), kwargs = {})\n    %add : [num_users=1] = call_function[target=operator.add](args = (%mul, %l_bias_), kwargs = {})\n    %z : [num_users=2] = call_function[target=torch.relu](args = (%add,), kwargs = {})\n    %mean : [num_users=1] = call_method[target=mean](args = (%z,), kwargs = {dim: 1})\n    %amax : [num_users=1] = call_method[target=amax](args = (%z,), kwargs = {dim: 2})\n    return (mean, amax)",
+      "median_us": 378.31999361515045,
+      "p95_us": 629.7600269317627,
+      "rounds": [
+        {
+          "median_us": 433.0559968948364,
+          "p95_us": 576.5119791030884
+        },
+        {
+          "median_us": 380.92800974845886,
+          "p95_us": 701.4399766921997
+        },
+        {
+          "median_us": 377.85598635673523,
+          "p95_us": 648.1919884681702
+        },
+        {
+          "median_us": 393.71201395988464,
+          "p95_us": 645.1200246810913
+        },
+        {
+          "median_us": 365.05599319934845,
+          "p95_us": 584.7039818763733
+        }
+      ]
+    },
+    "keepdim_squeeze": {
+      "path": "fallback",
+      "reason": "graph is outside the supported sensor pattern",
+      "graph": "graph():\n    %l_x_ : torch.Tensor [num_users=1] = placeholder[target=L_x_]\n    %l_gain_ : torch.Tensor [num_users=1] = placeholder[target=L_gain_]\n    %l_bias_ : torch.Tensor [num_users=1] = placeholder[target=L_bias_]\n    %mul : [num_users=1] = call_function[target=operator.mul](args = (%l_x_, %l_gain_), kwargs = {})\n    %add : [num_users=1] = call_function[target=operator.add](args = (%mul, %l_bias_), kwargs = {})\n    %z : [num_users=2] = call_function[target=torch.relu](args = (%add,), kwargs = {})\n    %mean : [num_users=1] = call_method[target=mean](args = (%z,), kwargs = {dim: 1, keepdim: True})\n    %squeeze : [num_users=1] = call_method[target=squeeze](args = (%mean, 1), kwargs = {})\n    %amax : [num_users=1] = call_method[target=amax](args = (%z,), kwargs = {dim: 2})\n    return (squeeze, amax)",
+      "median_us": 326.6560137271881,
+      "p95_us": 704.5120000839233,
+      "rounds": [
+        {
+          "median_us": 325.6160020828247,
+          "p95_us": 531.4559936523438
+        },
+        {
+          "median_us": 327.07200944423676,
+          "p95_us": 864.2560243606567
+        },
+        {
+          "median_us": 331.7759931087494,
+          "p95_us": 711.7760181427002
+        },
+        {
+          "median_us": 343.03998947143555,
+          "p95_us": 603.1360030174255
+        },
+        {
+          "median_us": 318.4640109539032,
+          "p95_us": 713.4079933166504
+        }
+      ]
+    }
+  }
+}

@@ -41,14 +41,21 @@ def _is_call(node, method, *functions):
     )
 
 
-def _reduction_input(node, method, function, axis):
-    if not _is_call(node, method, function) or len(node.args) not in (1, 2):
+def _axis_kwargs(node, axis):
+    if len(node.args) not in (1, 2):
         return None
     kwargs = dict(node.kwargs)
     dim = node.args[1] if len(node.args) == 2 else kwargs.pop("dim", None)
     if type(dim) is not int or dim not in (axis, axis - 3):
         return None
-    if kwargs.pop("keepdim", False) is not False:
+    return kwargs
+
+
+def _reduction_input(node, method, function, axis, *, keepdim=False):
+    if not _is_call(node, method, function):
+        return None
+    kwargs = _axis_kwargs(node, axis)
+    if kwargs is None or kwargs.pop("keepdim", False) is not keepdim:
         return None
     if method == "mean" and kwargs.pop("dtype", None) not in (None, torch.float32):
         return None
@@ -58,14 +65,22 @@ def _reduction_input(node, method, function, axis):
 def match_graph(graph):
     """Return the operand bindings and the graph's result order, if fully matched."""
     nodes = list(graph.nodes)
-    if len(nodes) != 9 or nodes[-1].op != "output":
+    if len(nodes) not in (9, 10) or nodes[-1].op != "output":
         return None
     results = nodes[-1].args[0]
     if not isinstance(results, (list, tuple)) or len(results) != 2:
         return None
-    outputs = (0, 1) if _is_call(results[0], "mean", torch.mean) else (1, 0)
+    outputs = (1, 0) if _is_call(results[0], "amax", torch.amax) else (0, 1)
     mean, peak = (results[index] for index in outputs)
-    z = _reduction_input(mean, "mean", torch.mean, 1)
+    keepdim = _is_call(mean, "squeeze", torch.squeeze)
+    if keepdim:
+        # Removing only the retained time axis gives the same [B, C] output.
+        if _axis_kwargs(mean, 1) != {}:
+            return None
+        mean = mean.args[0]
+    if len(nodes) != 9 + keepdim:
+        return None
+    z = _reduction_input(mean, "mean", torch.mean, 1, keepdim=keepdim)
     if z is None or z is not _reduction_input(peak, "amax", torch.amax, 2):
         return None
     activation = next((name for name in ACTIVATIONS if _is_call(z, name, getattr(torch, name))), None)

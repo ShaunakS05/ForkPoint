@@ -7,7 +7,7 @@ from torch.fx import symbolic_trace
 import backend
 from backend import make_backend, match_graph
 from policy import Rule, calibrate, choose_plan, load_rules, save_rules
-from workload import WORKLOADS, example_inputs, sensor_features
+from workload import WORKLOADS, example_inputs, sensor_features, sensor_features_keepdim
 
 
 CUDA = pytest.mark.skipif(
@@ -31,6 +31,26 @@ def extra_output(x, gain, bias):
     return z.mean(dim=1), z.amax(dim=2), z
 
 
+def reversed_squeeze(x, gain, bias):
+    z = torch.relu(x * gain + bias)
+    return z.amax(dim=2), torch.squeeze(torch.mean(z, dim=-2, keepdim=True), dim=-2)
+
+
+def wrong_squeeze_axis(x, gain, bias):
+    z = torch.relu(x * gain + bias)
+    return z.mean(dim=1, keepdim=True).squeeze(2), z.amax(dim=2)
+
+
+def squeeze_all_axes(x, gain, bias):
+    z = torch.relu(x * gain + bias)
+    return z.mean(dim=1, keepdim=True).squeeze(), z.amax(dim=2)
+
+
+def squeeze_after_direct_mean(x, gain, bias):
+    z = torch.relu(x * gain + bias)
+    return z.mean(dim=1).squeeze(1), z.amax(dim=2)
+
+
 def assert_close(actual, expected):
     torch.testing.assert_close(actual, expected, atol=2e-6, rtol=2e-5, equal_nan=True)
 
@@ -46,6 +66,16 @@ def test_reference_and_bindings():
     assert match.activation == "tanh"
     assert match_graph(symbolic_trace(wrong_axis).graph) is None
     assert match_graph(symbolic_trace(extra_output).graph) is None
+
+
+def test_keepdim_squeeze_pattern():
+    direct = match_graph(symbolic_trace(sensor_features).graph)
+    assert match_graph(symbolic_trace(sensor_features_keepdim).graph) == direct
+    reversed_match = match_graph(symbolic_trace(reversed_squeeze).graph)
+    assert reversed_match.outputs == (1, 0)
+    assert reversed_match.activation == direct.activation
+    for reference in (wrong_squeeze_axis, squeeze_all_axes, squeeze_after_direct_mean):
+        assert match_graph(symbolic_trace(reference).graph) is None
 
 
 @pytest.mark.parametrize("reference, reason", [(sensor_features, "CUDA"), (wrong_axis, "sensor pattern")])
@@ -173,6 +203,31 @@ def test_compiled_launch_and_output_order(monkeypatch, policy, expected_plan):
     assert decisions[0].shape == (2, 7, 6)
     assert decisions[0].activation == "tanh"
     assert decisions[0].plan == expected_plan
+
+
+@CUDA
+def test_rewrite_launches_same_plan(monkeypatch):
+    from kernels import run_recompute
+
+    launches = []
+
+    def spy(*args, **kwargs):
+        launches.append(kwargs["activation"])
+        return run_recompute(*args, **kwargs)
+
+    monkeypatch.setattr("kernels.run_recompute", spy)
+    decisions = []
+    inputs = example_inputs((1, 7, 1))
+    with torch.inference_mode():
+        expected = sensor_features(*inputs)
+        assert expected[0].shape == (1, 1)
+        for reference in (sensor_features, sensor_features_keepdim):
+            compiled = torch.compile(
+                reference, backend=make_backend(on_decision=decisions.append), fullgraph=True, dynamic=False,
+            )
+            assert_close(compiled(*inputs), expected)
+    assert launches == ["relu", "relu"]
+    assert [decision.plan for decision in decisions] == ["recompute", "recompute"]
 
 
 @CUDA
