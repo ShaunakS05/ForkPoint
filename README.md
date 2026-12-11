@@ -38,7 +38,11 @@ python demo.py auto --activation tanh
 python bench.py sweep
 ```
 
-Add `--quick` for two calibration shapes and two held-out shapes. To use a saved calibration in the demo, add `--rules results/policy.json`. The benchmark writes calibration medians to `calibration.csv`, the frozen decisions to `policy.json`, and held-out per-method measurements to `timings.csv`. `heldout.csv` puts all five medians and the auto-to-best-forced ratio on the same row. `environment.json` records the hardware, software, cache state, sampling settings, and shape split. `heatmap.png` shows held-out ratios. A ratio of `1.05` means auto took 5% longer than the faster forced plan.
+The forced demo checks both activations by default. Add `--activation tanh` or `--activation relu` to check one. The auto demo accepts a saved calibration via `--rules results/policy.json`.
+
+Add `--quick` to the sweep for two calibration shapes and two held-out shapes. Use `--calibrate-only --output-dir results/calibration` to fit a policy separately from an existing evaluation. The benchmark publishes the run's files after all requested measurements finish.
+
+The benchmark writes calibration medians to `calibration.csv`, the frozen decisions to `policy.json`, and held-out per-method measurements to `timings.csv`. `heldout.csv` puts all five medians and the auto-to-best-forced ratio on the same row. `environment.json` records the hardware, software, cache state, sampling settings, and shape split. `heatmap.png` shows held-out ratios. A ratio of `1.05` means auto took 5% longer than the faster forced plan.
 
 ## Use from Python
 
@@ -59,7 +63,9 @@ with torch.inference_mode():
     channel_means, time_peaks = compiled(*example_inputs((8, 127, 33)))
 ```
 
-`make_backend` logs the activation, shape, plan, and reason at compile time. Pass `policy="store"` or `policy="recompute"` to force a plan. Pass `rules=load_rules("results/policy.json")` from `policy` to use your frozen calibration. Auto without a policy file uses a built-in heuristic based on activation cost. The backend accepts `torch.inference_mode()` and `torch.no_grad()`. It calls the original FX graph for unsupported cases such as CPU inputs, noncontiguous layouts, different axes, and training. [PyTorch custom backend API](https://docs.pytorch.org/docs/main/user_guide/torch_compiler/torch.compiler_custom_backends.html)
+`make_backend` logs the activation, shape, plan, and reason at compile time. Pass `policy="store"` or `policy="recompute"` to force a plan. Pass `rules=load_rules("results/policy.json")` from `policy` to use your frozen calibration. Auto without a policy file uses a built-in heuristic based on activation cost.
+
+The backend accepts `torch.inference_mode()` and `torch.no_grad()`. It uses the original FX graph for training, forward-mode derivatives, unsupported inputs, and unavailable Triton imports. Direct calls to `run_store` and `run_recompute` raise `ValueError` when inputs require gradient recording or carry active forward derivatives. [PyTorch custom backend API](https://docs.pytorch.org/docs/main/user_guide/torch_compiler/torch.compiler_custom_backends.html)
 
 ## Evaluation method
 

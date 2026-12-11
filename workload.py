@@ -30,6 +30,13 @@ def example_inputs(shape, device="cuda", seed=2026):
     )
 
 
+def has_forward_grad(inputs):
+    # no_grad disables reverse-mode recording but a dual tensor can still carry a tangent.
+    return not torch.is_inference_mode_enabled() and any(
+        torch.autograd.forward_ad.unpack_dual(tensor).tangent is not None for tensor in inputs
+    )
+
+
 def input_error(x, gain, bias):
     inputs = (x, gain, bias)
     if any(not isinstance(tensor, torch.Tensor) for tensor in inputs):
@@ -49,6 +56,10 @@ def input_error(x, gain, bias):
         return "expected float32 inputs"
     if any(tensor.is_neg() or tensor.is_conj() for tensor in inputs):
         return "expected tensors without lazy negation or conjugation"
+    if torch.is_grad_enabled() and any(tensor.requires_grad for tensor in inputs):
+        return "the Triton kernels require inference inputs with gradient recording disabled"
+    if has_forward_grad(inputs):
+        return "the Triton kernels do not support forward-mode derivatives"
     if max(batch * time, batch * channels) >= 2**31:
         return "shape exceeds the supported launch size"
     return None

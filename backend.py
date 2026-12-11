@@ -1,7 +1,6 @@
 """A strict FX matcher and torch.compile backend for the sensor workload."""
 
 from dataclasses import dataclass
-from importlib.util import find_spec
 import logging
 import operator
 
@@ -9,7 +8,7 @@ import torch
 from torch.fx import Node
 
 from policy import ACTIVATIONS, PLANS, Rule, choose_plan
-from workload import input_error
+from workload import has_forward_grad, input_error
 
 
 logger = logging.getLogger(__name__)
@@ -41,31 +40,32 @@ def _is_call(node, method, *functions):
     )
 
 
-def _axis_kwargs(node, axis):
-    if len(node.args) not in (1, 2):
-        return None
-    kwargs = dict(node.kwargs)
-    dim = node.args[1] if len(node.args) == 2 else kwargs.pop("dim", None)
-    if type(dim) is not int or dim not in (axis, axis - 3):
-        return None
-    return kwargs
-
-
-def _reduction_input(node, method, function, axis, *, keepdim=False):
+def _axis_input(node, method, function, axis, *, keepdim=False):
     if not _is_call(node, method, function):
         return None
-    kwargs = _axis_kwargs(node, axis)
-    if kwargs is None or kwargs.pop("keepdim", False) is not keepdim:
+    # FX preserves the caller's choice of positional and keyword arguments.
+    names = ("input", "dim") if method == "squeeze" else ("input", "dim", "keepdim")
+    if len(node.args) > len(names):
         return None
-    if method == "mean" and kwargs.pop("dtype", None) not in (None, torch.float32):
+    arguments = dict(zip(names, node.args))
+    if arguments.keys() & node.kwargs.keys():
         return None
-    return None if kwargs else node.args[0]
+    arguments.update(node.kwargs)
+    source = arguments.pop("input", None)
+    dim = arguments.pop("dim", None)
+    if type(dim) is not int or dim not in (axis, axis - 3):
+        return None
+    if method != "squeeze" and arguments.pop("keepdim", False) is not keepdim:
+        return None
+    if method == "mean" and arguments.pop("dtype", None) not in (None, torch.float32):
+        return None
+    return source if isinstance(source, Node) and not arguments else None
 
 
 def match_graph(graph):
     """Return the operand bindings and the graph's result order, if fully matched."""
     nodes = list(graph.nodes)
-    if len(nodes) not in (9, 10) or nodes[-1].op != "output":
+    if not nodes or nodes[-1].op != "output":
         return None
     results = nodes[-1].args[0]
     if not isinstance(results, (list, tuple)) or len(results) != 2:
@@ -73,15 +73,13 @@ def match_graph(graph):
     outputs = (1, 0) if _is_call(results[0], "amax", torch.amax) else (0, 1)
     mean, peak = (results[index] for index in outputs)
     keepdim = _is_call(mean, "squeeze", torch.squeeze)
+    if len(nodes) != (10 if keepdim else 9):
+        return None
     if keepdim:
         # Removing only the retained time axis gives the same [B, C] output.
-        if _axis_kwargs(mean, 1) != {}:
-            return None
-        mean = mean.args[0]
-    if len(nodes) != 9 + keepdim:
-        return None
-    z = _reduction_input(mean, "mean", torch.mean, 1, keepdim=keepdim)
-    if z is None or z is not _reduction_input(peak, "amax", torch.amax, 2):
+        mean = _axis_input(mean, "squeeze", torch.squeeze, 1)
+    z = _axis_input(mean, "mean", torch.mean, 1, keepdim=keepdim)
+    if z is None or z is not _axis_input(peak, "amax", torch.amax, 2):
         return None
     activation = next((name for name in ACTIVATIONS if _is_call(z, name, getattr(torch, name))), None)
     if activation is None or len(z.args) != 1 or z.kwargs:
@@ -142,18 +140,23 @@ def make_backend(policy="auto", *, rules=None, on_decision=None):
         x, gain, bias = (example_inputs[index] for index in match.inputs)
         shape = tuple(x.shape) if isinstance(x, torch.Tensor) and x.ndim == 3 else None
         error = _inference_error() or input_error(x, gain, bias)
-        if error is None and (torch.version.hip is not None or find_spec("triton") is None):
-            error = "requires NVIDIA CUDA and Triton"
+        if error is None and torch.version.hip is not None:
+            error = "requires NVIDIA CUDA"
         if error is not None:
             report(match.activation, shape, "fallback", error)
             return graph_module.forward
 
         plan, reason = choose_plan(policy, match.activation, shape, rules)
-        launch = _get_launcher(plan)
+        try:
+            launch = _get_launcher(plan)
+        except (ImportError, OSError) as error:
+            report(match.activation, shape, "fallback", f"Triton kernels unavailable ({error})")
+            return graph_module.forward
         report(match.activation, shape, plan, reason)
 
         def run(*args):
-            if _inference_error() is not None:
+            # Dynamo can reuse a graph compiled with ordinary tensors for a dual input.
+            if _inference_error() is not None or has_forward_grad(args):
                 return graph_module.forward(*args)
             result = launch(*(args[index] for index in match.inputs), activation=match.activation)
             return match.output_type(result[index] for index in match.outputs)

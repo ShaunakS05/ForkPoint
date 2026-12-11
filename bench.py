@@ -1,6 +1,7 @@
 """Calibrate on a fixed split, time held-out cases, and generate a heatmap."""
 
 import argparse
+from contextlib import ExitStack
 import csv
 from functools import partial
 from itertools import product
@@ -192,12 +193,51 @@ def plot_heatmap(rows, path):
     plt.close(figure)
 
 
+def _check_destination(output_dir, calibrate_only):
+    if calibrate_only and any(
+        (output_dir / name).exists() for name in ("timings.csv", "heldout.csv", "heatmap.png")
+    ):
+        raise ValueError("This directory contains held-out results. Use a separate --output-dir for calibration.")
+
+
+def _publish_sweep(staging, output_dir, calibrate_only):
+    # The exclusive directory also keeps two publishers from interleaving file replacements.
+    backup = output_dir / ".sweep-backup"
+    backup.mkdir()
+    try:
+        _check_destination(output_dir, calibrate_only)
+        with ExitStack() as rollback:
+            for artifact in sorted(staging.iterdir()):
+                target = output_dir / artifact.name
+                if target.is_file():
+                    previous = target.replace(backup / target.name)
+                    rollback.callback(previous.replace, target)
+                artifact.replace(target)
+                rollback.callback(target.replace, artifact)
+            rollback.pop_all()
+        for previous in backup.iterdir():
+            previous.unlink()
+    finally:
+        if not any(backup.iterdir()):
+            backup.rmdir()
+
+
 def benchmark(args):
+    output_dir = args.output_dir.resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    _check_destination(output_dir, args.calibrate_only)
+    # Each worker reads this run's frozen policy. A failed sweep leaves prior results intact.
+    with TemporaryDirectory(dir=output_dir, prefix=".sweep-") as tmp:
+        staging = Path(tmp)
+        _run_sweep(args, staging)
+        _publish_sweep(staging, output_dir, args.calibrate_only)
+    print(f"Saved benchmark results in {output_dir}")
+
+
+def _run_sweep(args, output_dir):
     from smoke import cuda_environment
 
     hardware = cuda_environment()
-    output_dir = args.output_dir.resolve()
-    output_dir.mkdir(parents=True, exist_ok=True)
     calibration, evaluation = shape_split(args.quick)
     print(json.dumps(hardware), flush=True)
 
@@ -222,7 +262,11 @@ def benchmark(args):
         )
     rules_path = output_dir / "policy.json"
     save_rules(rules_path, rules)
-
+    (output_dir / "environment.json").write_text(json.dumps({
+        **hardware, "cuda_graphs": False, "cache_state": CACHE_STATE, "seed": 2026,
+        "warmup": args.warmup, "repeats": args.repeats,
+        "calibration_shapes": calibration, "evaluation_shapes": [] if args.calibrate_only else evaluation,
+    }, indent=2) + "\n", encoding="utf-8")
     if args.calibrate_only:
         return
     measurements = collect(evaluation, METHODS, rules_path)
@@ -230,12 +274,6 @@ def benchmark(args):
     summary = evaluation_summary(measurements)
     write_csv(output_dir / "heldout.csv", list(summary[0]), summary)
     plot_heatmap(summary, output_dir / "heatmap.png")
-    (output_dir / "environment.json").write_text(json.dumps({
-        **hardware, "cuda_graphs": False, "cache_state": CACHE_STATE, "seed": 2026,
-        "warmup": args.warmup, "repeats": args.repeats,
-        "calibration_shapes": calibration, "evaluation_shapes": evaluation,
-    }, indent=2) + "\n", encoding="utf-8")
-    print(f"Saved timings, policy, and heatmap in {output_dir}")
 
 
 def profile_case(args):

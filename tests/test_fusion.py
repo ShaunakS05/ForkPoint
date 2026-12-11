@@ -36,6 +36,17 @@ def reversed_squeeze(x, gain, bias):
     return z.amax(dim=2), torch.squeeze(torch.mean(z, dim=-2, keepdim=True), dim=-2)
 
 
+def positional_reductions(x, gain, bias):
+    z = torch.relu(x * gain + bias)
+    return z.mean(1, True).squeeze(1), z.amax(2, False)
+
+
+def keyword_reductions(x, gain, bias):
+    z = torch.relu(x * gain + bias)
+    mean = torch.mean(input=z, dim=1, keepdim=True)
+    return torch.squeeze(input=mean, dim=1), torch.amax(input=z, dim=2)
+
+
 def wrong_squeeze_axis(x, gain, bias):
     z = torch.relu(x * gain + bias)
     return z.mean(dim=1, keepdim=True).squeeze(2), z.amax(dim=2)
@@ -70,11 +81,26 @@ def test_reference_and_bindings():
 
 def test_keepdim_squeeze_pattern():
     direct = match_graph(symbolic_trace(sensor_features).graph)
-    assert match_graph(symbolic_trace(sensor_features_keepdim).graph) == direct
+    assert direct is not None
+    for reference in (sensor_features_keepdim, positional_reductions, keyword_reductions):
+        assert match_graph(symbolic_trace(reference).graph) == direct
     reversed_match = match_graph(symbolic_trace(reversed_squeeze).graph)
     assert reversed_match.outputs == (1, 0)
     assert reversed_match.activation == direct.activation
     for reference in (wrong_squeeze_axis, squeeze_all_axes, squeeze_after_direct_mean):
+        assert match_graph(symbolic_trace(reference).graph) is None
+
+
+def test_positional_keepdim_requires_matching_squeeze():
+    def retained_mean(x, gain, bias):
+        z = torch.relu(x * gain + bias)
+        return z.mean(1, True), z.amax(2, False)
+
+    def retained_peak(x, gain, bias):
+        z = torch.relu(x * gain + bias)
+        return z.mean(1, False), z.amax(2, True)
+
+    for reference in (retained_mean, retained_peak):
         assert match_graph(symbolic_trace(reference).graph) is None
 
 
@@ -221,13 +247,14 @@ def test_rewrite_launches_same_plan(monkeypatch):
     with torch.inference_mode():
         expected = sensor_features(*inputs)
         assert expected[0].shape == (1, 1)
-        for reference in (sensor_features, sensor_features_keepdim):
+        variants = (sensor_features, sensor_features_keepdim, positional_reductions, keyword_reductions)
+        for reference in variants:
             compiled = torch.compile(
                 reference, backend=make_backend(on_decision=decisions.append), fullgraph=True, dynamic=False,
             )
             assert_close(compiled(*inputs), expected)
-    assert launches == ["relu", "relu"]
-    assert [decision.plan for decision in decisions] == ["recompute", "recompute"]
+    assert launches == ["relu"] * len(variants)
+    assert [decision.plan for decision in decisions] == ["recompute"] * len(variants)
 
 
 @CUDA
@@ -265,3 +292,51 @@ def test_training_fallback_preserves_autograd():
     assert len(decisions) == 1
     assert decisions[0].plan == "fallback"
     assert "gradients disabled" in decisions[0].reason
+
+
+@CUDA
+def test_direct_kernels_reject_gradient_recording():
+    from kernels import run_recompute, run_store
+
+    x, gain, bias = example_inputs((2, 7, 3))
+    gain.requires_grad_()
+    for run in (run_store, run_recompute):
+        with pytest.raises(ValueError, match="gradient recording"):
+            run(x, gain, bias)
+        with torch.no_grad():
+            assert_close(run(x, gain, bias), sensor_features(x, gain, bias))
+
+
+@CUDA
+def test_cached_inference_preserves_forward_derivatives():
+    from torch.autograd import forward_ad
+
+    x, gain, bias = example_inputs((2, 7, 3))
+    decisions = []
+    compiled = torch.compile(
+        sensor_features, backend=make_backend(on_decision=decisions.append), fullgraph=True, dynamic=False,
+    )
+    with torch.no_grad():
+        assert_close(compiled(x, gain, bias), sensor_features(x, gain, bias))
+        assert decisions[0].plan == "recompute"
+        with forward_ad.dual_level():
+            dual = forward_ad.make_dual(bias, torch.ones_like(bias))
+            expected = sensor_features(x, gain, dual)
+            actual = compiled(x, gain, dual)
+            for output, reference in zip(actual, expected):
+                assert_close(forward_ad.unpack_dual(output), forward_ad.unpack_dual(reference))
+
+
+@CUDA
+def test_kernel_import_failure_uses_fx_fallback(monkeypatch):
+    def unavailable(plan):
+        raise ImportError("missing Triton dependency")
+
+    monkeypatch.setattr(backend, "_get_launcher", unavailable)
+    decisions = []
+    inputs = example_inputs((1, 7, 3))
+    with torch.inference_mode():
+        run = make_backend(on_decision=decisions.append)(symbolic_trace(sensor_features), inputs)
+        assert_close(run(*inputs), sensor_features(*inputs))
+    assert decisions[0].plan == "fallback"
+    assert "missing Triton dependency" in decisions[0].reason

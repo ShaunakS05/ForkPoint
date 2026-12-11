@@ -14,7 +14,7 @@ from workload import WORKLOADS, example_inputs
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("forced", "auto"))
-    parser.add_argument("--activation", choices=ACTIVATIONS, default="relu")
+    parser.add_argument("--activation", choices=ACTIVATIONS, help="defaults to both for forced and relu for auto")
     parser.add_argument("--rules", type=Path, help="frozen calibration policy for auto")
     args = parser.parse_args()
     try:
@@ -27,12 +27,14 @@ def main():
         if args.mode == "forced":
             from kernels import run_recompute, run_store
 
-            for activation, reference in WORKLOADS.items():
+            activations = (args.activation,) if args.activation else ACTIVATIONS
+            for activation in activations:
+                expected = WORKLOADS[activation](*inputs)
                 for run in (run_store, run_recompute):
-                    torch.testing.assert_close(run(*inputs, activation=activation), reference(*inputs), atol=2e-6, rtol=2e-5)
+                    torch.testing.assert_close(run(*inputs, activation=activation), expected, atol=2e-6, rtol=2e-5)
                     print(f"{activation} {run.__name__} matched eager PyTorch")
         else:
-            reference = WORKLOADS[args.activation]
+            reference = WORKLOADS[args.activation or "relu"]
             rules = load_rules(args.rules) if args.rules else None
             decisions = []
             compile_backend = make_backend("auto", rules=rules, on_decision=decisions.append)
